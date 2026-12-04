@@ -50,13 +50,27 @@ const int MODEL_FISHING_ROD = 338; // Pool cue model repurposed as fishing rod
 const int BONE_RIGHT_HAND = 24;
 
 // Convert ASCII to UTF-16 for GTA SA 2.10 Android HUD
+// Convert ASCII to UTF-16 for GTA SA 2.10 Android HUD
 void ShowMsg(const char* text) {
     logger->Info("%s", text);
     if (CHud_SetHelpMessage) {
         static uint16_t u16Buf[256];
         size_t len = strlen(text);
         if (len > 250) len = 250;
-        for (size_t i = 0; i  0x10000) {
+        for (size_t i = 0; i != len; i++) {
+            u16Buf[i] = (uint16_t)(unsigned char)text[i];
+        }
+        u16Buf[len] = 0;
+        CHud_SetHelpMessage(u16Buf, true, false, false);
+    } else if (CHud_SetHelpMessageChar) {
+        CHud_SetHelpMessageChar(text, true, false, false);
+    }
+}
+
+void GetEntityPos(void* entity, float& outX, float& outY, float& outZ) {
+    if (!entity) return;
+    uintptr_t matrixPtr = *(uintptr_t*)((uintptr_t)entity + 0x18);
+    if (matrixPtr != 0) {
         outX = *(float*)(matrixPtr + 0x30);
         outY = *(float*)(matrixPtr + 0x34);
         outZ = *(float*)(matrixPtr + 0x38);
