@@ -6,9 +6,8 @@
 #include <cstring>
 #include <cmath>
 
-MYMOD(net.zaydcorp.gtasa.fishing, ZaydCorp Fishing, 3.1.0, Zayd Corp)
+MYMOD(net.zaydcorp.gtasa.fishing, ZaydCorp Fishing, 4.0.0, Zayd Corp)
 
-// Core Engine Pointers
 uintptr_t pGTASA = 0;
 void  (*PlayerPed_ProcessControl_orig)(void* self);
 void  (*DrawFrontEnd_orig)(void* self);
@@ -17,9 +16,9 @@ void  (*CHud_Draw_orig)();
 void* (*FindPlayerPed)(int) = nullptr;
 bool  (*GetWaterLevel)(float, float, float, float*, float*, float*) = nullptr;
 void  (*SetHelpMsg)(const uint16_t*, bool, bool, bool) = nullptr;
-void  (*SetHelpMsgChar)(const char*, bool, bool, bool) = nullptr;
+void  (*AddMessageJumpQ)(const uint16_t* text, uint32_t timeMs, uint16_t flag, bool bPreviousBrief) = nullptr;
 
-// Font & Screen Rendering
+// Font & HUD Drawing
 void  (*Font_PrintString)(float x, float y, const uint16_t* text) = nullptr;
 void  (*Font_SetScale)(float w, float h) = nullptr;
 void  (*Font_SetColor)(uint32_t* rgba) = nullptr;
@@ -27,53 +26,55 @@ void  (*Font_SetDropShadowPosition)(short pos) = nullptr;
 void  (*Font_SetDropColor)(uint32_t* rgba) = nullptr;
 void  (*Font_SetFontStyle)(short style) = nullptr;
 
-// Object, Streaming, Bone & Animation Functions
+// Entities, Bones & Camera
 void* (*CreateObj)(int) = nullptr;
 void  (*WorldAdd)(void*) = nullptr;
 void  (*WorldRemove)(void*) = nullptr;
 void  (*EntityDel)(void*) = nullptr;
 void  (*GetBonePos)(void*, float*, int, bool) = nullptr;
-void* (*BlendAnim)(void*, int, int, float) = nullptr;
 void  (*ReqModel)(int, int) = nullptr;
 void  (*LoadModels)(bool) = nullptr;
-
-// Cutscene Camera Functions
 void  (*CamTakeCtrl)(void*, void*, short, short, int) = nullptr;
 void  (*CamSetPos)(void*, float*, float*) = nullptr;
 void  (*CamRestore)(void*) = nullptr;
 
-// Fishing State Machine
 enum FishState {
     ST_IDLE = 0,
-    ST_CUTSCENE_CAST,
-    ST_WAITING,
-    ST_BITE_REELING,
+    ST_CUTSCENE_HOLD,
+    ST_CUTSCENE_TOSS,
+    ST_WAITING_BITE,
+    ST_REELING_MINIGAME,
     ST_COOLDOWN
 };
 
 FishState gState = ST_IDLE;
 float gTimer = 0.0f;
 float gBiteTarget = 0.0f;
+float gReelProgress = 0.0f;
+float gTossStartPos[3] = {0};
+float gTossVel[3] = {0};
 int   gTotalCaught = 0;
-int   gTotalEarned = 0;
+int   gStreak = 0;
 bool  gBooted = false;
+bool  gWasPressingPunch = false;
 void* gRodObj = nullptr;
-char  gLastCatchBanner[96] = "Zayd Fishing System Ready";
+void* gFishObj = nullptr;
 
-struct FishType {
+struct FishEntry {
     const char* name;
     int minCash;
     int maxCash;
+    float difficulty; // Higher = more taps needed to reel in
 };
 
-const FishType kFishTable[] = {
-    { "Atlantic Sardine",    120,  220 },
-    { "Moroccan Sea Bass",   250,  450 },
-    { "Bluefin Tuna",        500,  850 },
-    { "Golden Dorado",       900, 1400 },
-    { "Sunken Treasure Box", 1800, 3000 }
+const FishEntry kFishPool[] = {
+    { "Atlantic Sardine",      150,  280, 0.25f },
+    { "Moroccan Sea Bass",     320,  580, 0.20f },
+    { "Atlantic Mackerel",     450,  750, 0.18f },
+    { "Casablanca Bluefin",    850, 1450, 0.14f },
+    { "Golden Swordfish",     1500, 2400, 0.11f },
+    { "Sunken Pirate Chest",  3000, 5000, 0.09f }
 };
-
 void ToU16(const char* src, uint16_t* dst, size_t maxLen) {
     size_t n = strlen(src);
     if (n > maxLen - 1) n = maxLen - 1;
@@ -81,39 +82,52 @@ void ToU16(const char* src, uint16_t* dst, size_t maxLen) {
     dst[n] = 0;
 }
 
-void RenderTextOnScreen(const char* text, float x, float y, float scaleW, float scaleH, uint32_t color) {
+void ShowSubtitle(const char* text, uint32_t durationMs) {
+    if (!AddMessageJumpQ) return;
+    static uint16_t subBuf[160];
+    ToU16(text, subBuf, 160);
+    AddMessageJumpQ(subBuf, durationMs, 0, false);
+}
+
+void ShowHelp(const char* txt) {
+    if (!SetHelpMsg) return;
+    static uint16_t buf[160];
+    ToU16(txt, buf, 160);
+    SetHelpMsg(buf, true, false, false);
+}
+
+void DrawText(const char* text, float x, float y, float w, float h, uint32_t color) {
     if (!Font_PrintString) return;
     static uint16_t u16[160];
     ToU16(text, u16, 160);
     uint32_t shadow = 0xFF000000;
     if (Font_SetFontStyle) Font_SetFontStyle(1);
-    if (Font_SetScale) Font_SetScale(scaleW, scaleH);
+    if (Font_SetScale) Font_SetScale(w, h);
     if (Font_SetDropShadowPosition) Font_SetDropShadowPosition(1);
     if (Font_SetDropColor) Font_SetDropColor(&shadow);
     if (Font_SetColor) Font_SetColor(&color);
     Font_PrintString(x, y, u16);
 }
 
-void ShowHelp(const char* txt) {
-    if (logger) logger->Info("%s", txt);
-    if (SetHelpMsg) {
-        static uint16_t buf[160];
-        ToU16(txt, buf, 160);
-        SetHelpMsg(buf, true, false, false);
-    } else if (SetHelpMsgChar) {
-        SetHelpMsgChar(txt, true, false, false);
-    }
-}
-
 void DrawFrontEnd_hook(void* self) {
     DrawFrontEnd_orig(self);
-    RenderTextOnScreen("Zayd Fishing System v3.1  |  Zayd Corp", 45.0f, 30.0f, 0.55f, 1.15f, 0xFF33D6FF);
+    DrawText("Zayd Fishing System v4.0  |  Zayd Corp", 45.0f, 30.0f, 0.55f, 1.15f, 0xFF33D6FF);
 }
 
 void CHud_Draw_hook() {
     CHud_Draw_orig();
-    if (gState != ST_IDLE && gState != ST_COOLDOWN) {
-        RenderTextOnScreen("Zayd Fishing System [ACTIVE]", 45.0f, 220.0f, 0.45f, 0.95f, 0xFF55FF55);
+    if (gState == ST_WAITING_BITE) {
+        char info[96];
+        snprintf(info, sizeof(info), "Zayd Fishing: Waiting for bite... [Streak: %dx]", gStreak);
+        DrawText(info, 45.0f, 200.0f, 0.42f, 0.90f, 0xFFFFFFFF);
+    } else if (gState == ST_REELING_MINIGAME) {
+        int bars = (int)(gReelProgress * 10.0f);
+        if (bars > 10) bars = 10;
+        if (bars < 0) bars = 0;
+        char meter[96];
+        snprintf(meter, sizeof(meter), "TAP PUNCH TO REEL!  [%.*s%.*s] %d%%",
+                 bars, "||||||||||", 10 - bars, "..........", bars * 10);
+        DrawText(meter, 45.0f, 200.0f, 0.48f, 1.05f, 0xFF44FF44);
     }
 }
 void GetEntityPos(void* ent, float& x, float& y, float& z) {
@@ -125,92 +139,115 @@ void GetEntityPos(void* ent, float& x, float& y, float& z) {
     }
 }
 
-void SpawnAndAttachRod(void* ped, float px, float py, float pz) {
-    if (!gRodObj) {
-        if (ReqModel && LoadModels) {
-            ReqModel(338, 0);
-            LoadModels(false);
-        }
-        if (CreateObj && WorldAdd) {
-            gRodObj = CreateObj(338);
-            if (gRodObj) WorldAdd(gRodObj);
-        }
+void SetEntityPosRaw(void* ent, float x, float y, float z) {
+    if (!ent) return;
+    uintptr_t m = *(uintptr_t*)((uintptr_t)ent + 0x18);
+    if (m != 0) {
+        *(float*)(m + 0x30) = x; *(float*)(m + 0x34) = y; *(float*)(m + 0x38) = z;
+    } else {
+        *(float*)((uintptr_t)ent + 0x4) = x; *(float*)((uintptr_t)ent + 0x8) = y; *(float*)((uintptr_t)ent + 0xC) = z;
     }
-    if (!gRodObj) return;
+}
 
-    float hand[3] = { px, py, pz + 0.25f };
-    if (GetBonePos) GetBonePos(ped, hand, 24, true);
+void FreezePed(void* ped) {
+    *(float*)((uintptr_t)ped + 0x54) = 0.0f;
+    *(float*)((uintptr_t)ped + 0x58) = 0.0f;
+    *(float*)((uintptr_t)ped + 0x5C) = 0.0f;
+}
 
+void SpawnProps() {
+    if (!gRodObj && CreateObj && WorldAdd) {
+        if (ReqModel && LoadModels) { ReqModel(338, 0); LoadModels(false); }
+        gRodObj = CreateObj(338);
+        if (gRodObj) WorldAdd(gRodObj);
+    }
+    if (!gFishObj && CreateObj && WorldAdd) {
+        if (ReqModel && LoadModels) { ReqModel(1604, 0); LoadModels(false); }
+        gFishObj = CreateObj(1604);
+        if (gFishObj) WorldAdd(gFishObj);
+    }
+}
+
+void RemoveFishProp() {
+    if (gFishObj) {
+        if (WorldRemove) WorldRemove(gFishObj);
+        if (EntityDel) EntityDel(gFishObj);
+        gFishObj = nullptr;
+    }
+}
+
+void RemoveAllProps() {
+    RemoveFishProp();
+    if (gRodObj) {
+        if (WorldRemove) WorldRemove(gRodObj);
+        if (EntityDel) EntityDel(gRodObj);
+        gRodObj = nullptr;
+    }
+}
+
+void UpdateRodAndFish(void* ped, float px, float py, float pz, bool holdFishInHand) {
     float fx = 0.0f, fy = 1.0f;
     uintptr_t pm = *(uintptr_t*)((uintptr_t)ped + 0x18);
-    if (pm != 0) {
-        fx = *(float*)(pm + 0x10);
-        fy = *(float*)(pm + 0x14);
+    if (pm != 0) { fx = *(float*)(pm + 0x10); fy = *(float*)(pm + 0x14); }
+
+    if (gRodObj) {
+        float rHand[3] = { px, py, pz + 0.25f };
+        if (GetBonePos) GetBonePos(ped, rHand, 24, true);
+        uintptr_t rm = *(uintptr_t*)((uintptr_t)gRodObj + 0x18);
+        if (rm != 0) {
+            *(float*)(rm + 0x30) = rHand[0] + fx * 0.55f;
+            *(float*)(rm + 0x34) = rHand[1] + fy * 0.55f;
+            *(float*)(rm + 0x38) = rHand[2] + 0.40f;
+            *(float*)(rm + 0x20) = fx * 0.75f;
+            *(float*)(rm + 0x24) = fy * 0.75f;
+            *(float*)(rm + 0x28) = 0.65f;
+        }
     }
 
-    uintptr_t rm = *(uintptr_t*)((uintptr_t)gRodObj + 0x18);
-    if (rm != 0) {
-        *(float*)(rm + 0x30) = hand[0] + fx * 0.50f;
-        *(float*)(rm + 0x34) = hand[1] + fy * 0.50f;
-        *(float*)(rm + 0x38) = hand[2] + 0.38f;
-        *(float*)(rm + 0x20) = fx * 0.72f;
-        *(float*)(rm + 0x24) = fy * 0.72f;
-        *(float*)(rm + 0x28) = 0.68f;
+    if (holdFishInHand && gFishObj) {
+        float lHand[3] = { px, py, pz + 0.25f };
+        if (GetBonePos) GetBonePos(ped, lHand, 34, true);
+        gTossStartPos[0] = lHand[0] + fx * 0.25f;
+        gTossStartPos[1] = lHand[1] + fy * 0.25f;
+        gTossStartPos[2] = lHand[2] + 0.05f;
+        gTossVel[0] = fx * 5.5f;
+        gTossVel[1] = fy * 5.5f;
+        gTossVel[2] = 3.2f;
+        SetEntityPosRaw(gFishObj, gTossStartPos[0], gTossStartPos[1], gTossStartPos[2]);
     }
 }
 
-void DestroyRod() {
-    if (!gRodObj) return;
-    if (WorldRemove) WorldRemove(gRodObj);
-    if (EntityDel) EntityDel(gRodObj);
-    gRodObj = nullptr;
-}
-
-void PlayPedAnim(void* ped, int grp, int id) {
-    if (!BlendAnim) return;
-    void* clump = *(void**)((uintptr_t)ped + 0x20);
-    if (clump) BlendAnim(clump, grp, id, 4.0f);
-}
-
-void SetCutsceneCam(void* ped, bool active, float px, float py, float pz, float progress) {
+void SetZoomCam(void* ped, bool active, float px, float py, float pz) {
     void* cam = (void*)aml->GetSym(pGTASA, "TheCamera");
     if (!cam) return;
-    if (!active) {
-        if (CamRestore) CamRestore(cam);
-        return;
-    }
+    if (!active) { if (CamRestore) CamRestore(cam); return; }
     float fx = 0.0f, fy = 1.0f;
     uintptr_t pm = *(uintptr_t*)((uintptr_t)ped + 0x18);
-    if (pm != 0) {
-        fx = *(float*)(pm + 0x10);
-        fy = *(float*)(pm + 0x14);
-    }
-    // Smooth side-to-front panning shot during the 3-second cast cutscene
-    float pan = sinf(progress * 1.57f) * 1.2f;
-    float camPos[3] = {
-        px + fx * (2.4f + pan) - fy * 3.1f,
-        py + fy * (2.4f + pan) + fx * 3.1f,
-        pz + 0.85f + (progress * 0.25f)
-    };
+    if (pm != 0) { fx = *(float*)(pm + 0x10); fy = *(float*)(pm + 0x14); }
+    float camPos[3] = { px + fx * 1.65f - fy * 0.65f, py + fy * 1.65f + fx * 0.65f, pz + 0.45f };
     float camUp[3] = { 0.0f, 0.0f, 1.0f };
-    if (CamSetPos && CamTakeCtrl) {
-        CamSetPos(cam, camPos, camUp);
-        CamTakeCtrl(cam, ped, 15, 1, 1);
-    }
+    if (CamSetPos && CamTakeCtrl) { CamSetPos(cam, camPos, camUp); CamTakeCtrl(cam, ped, 15, 1, 1); }
 }
-
-bool CheckWaterNearby(float px, float py, float pz) {
+bool CheckWater(float px, float py, float pz) {
     if (GetWaterLevel) {
-        for (float dx = -8.0f; dx <= 8.0f; dx += 4.0f) {
-            for (float dy = -8.0f; dy <= 8.0f; dy += 4.0f) {
+        for (float dx = -7.0f; dx <= 7.0f; dx += 3.5f) {
+            for (float dy = -7.0f; dy <= 7.0f; dy += 3.5f) {
                 float wz = -100.0f;
                 if (GetWaterLevel(px + dx, py + dy, pz + 2.0f, &wz, nullptr, nullptr)) {
-                    if (pz <= wz + 2.5f && pz >= wz - 1.5f) return true;
+                    if (pz <= wz + 2.2f && pz >= wz - 1.2f) return true;
                 }
             }
         }
     }
-    return (pz >= -1.0f && pz <= 2.2f);
+    return (pz >= -0.8f && pz <= 2.0f);
+}
+
+bool CheckPunchTap(void* ped) {
+    uint8_t flags = *(uint8_t*)((uintptr_t)ped + 0x46C);
+    bool pressing = (flags & 0x10) != 0;
+    bool tapped = (pressing && !gWasPressingPunch);
+    gWasPressingPunch = pressing;
+    return tapped;
 }
 
 void PlayerPed_ProcessControl_hook(void* self) {
@@ -221,97 +258,132 @@ void PlayerPed_ProcessControl_hook(void* self) {
 
     if (!gBooted) {
         gBooted = true;
-        ShowHelp("Zayd Fishing System v3.1 Loaded! Stand near water to cast.");
+        ShowHelp("Zayd Fishing System v4.0 Loaded! Stand near water to start.");
     }
 
     float px = 0, py = 0, pz = 0;
     GetEntityPos(self, px, py, pz);
-    if (gRodObj) SpawnAndAttachRod(self, px, py, pz);
-
-    bool atWater = CheckWaterNearby(px, py, pz);
+    bool atWater = CheckWater(px, py, pz);
     float dt = 0.016f;
 
     switch (gState) {
         case ST_IDLE:
             if (atWater) {
                 gTimer += dt;
-                if (gTimer >= 1.5f) {
-                    gState = ST_CUTSCENE_CAST;
+                if (gTimer >= 1.2f) {
+                    gState = ST_CUTSCENE_HOLD;
                     gTimer = 0.0f;
-                    SpawnAndAttachRod(self, px, py, pz);
-                    PlayPedAnim(self, 0, 56);
-                    SetCutsceneCam(self, true, px, py, pz, 0.0f);
-                    ShowHelp("Zayd Fishing System: Casting line into the water...");
+                    FreezePed(self);
+                    SpawnProps();
+                    SetZoomCam(self, true, px, py, pz);
+                    ShowSubtitle("Let's go fishing!", 3200);
                 }
             } else {
                 gTimer = 0.0f;
+                gStreak = 0;
             }
             break;
 
-        case ST_CUTSCENE_CAST:
+        case ST_CUTSCENE_HOLD:
             gTimer += dt;
-            SetCutsceneCam(self, true, px, py, pz, gTimer / 3.0f);
-            if (gTimer >= 3.0f) {
-                SetCutsceneCam(self, false, 0, 0, 0, 0.0f);
-                PlayPedAnim(self, 0, 0);
-                gState = ST_WAITING;
+            FreezePed(self);
+            UpdateRodAndFish(self, px, py, pz, true);
+            SetZoomCam(self, true, px, py, pz);
+            if (gTimer >= 2.2f) {
+                gState = ST_CUTSCENE_TOSS;
                 gTimer = 0.0f;
-                gBiteTarget = 3.0f + (rand() % 5);
-                ShowHelp("Line cast! Stay at the shore and wait for a bite...");
             }
             break;
 
-        case ST_WAITING:
+        case ST_CUTSCENE_TOSS:
+            gTimer += dt;
+            FreezePed(self);
+            UpdateRodAndFish(self, px, py, pz, false);
+            if (gFishObj) {
+                float tx = gTossStartPos[0] + gTossVel[0] * gTimer;
+                float ty = gTossStartPos[1] + gTossVel[1] * gTimer;
+                float tz = gTossStartPos[2] + (gTossVel[2] * gTimer) - (4.9f * gTimer * gTimer);
+                SetEntityPosRaw(gFishObj, tx, ty, tz);
+            }
+            if (gTimer >= 1.0f) {
+                RemoveFishProp();
+                SetZoomCam(self, false, 0, 0, 0);
+                gState = ST_WAITING_BITE;
+                gTimer = 0.0f;
+                gBiteTarget = 3.0f + (rand() % 4);
+                ShowHelp("Controls unlocked! Wait for a bite, then tap Punch repeatedly!");
+            }
+            break;
+
+        case ST_WAITING_BITE:
+            UpdateRodAndFish(self, px, py, pz, false);
             if (!atWater) {
-                DestroyRod();
-                SetCutsceneCam(self, false, 0, 0, 0, 0.0f);
+                RemoveAllProps();
                 gState = ST_IDLE;
                 gTimer = 0.0f;
-                ShowHelp("Fishing cancelled: You walked away from the water.");
+                gStreak = 0;
+                ShowHelp("Fishing stopped: Walked away from the shoreline.");
                 break;
             }
             gTimer += dt;
             if (gTimer >= gBiteTarget) {
-                gState = ST_BITE_REELING;
+                gState = ST_REELING_MINIGAME;
                 gTimer = 0.0f;
-                PlayPedAnim(self, 0, 56);
-                ShowHelp("~g~BITE DETECTED! Reeling in the catch...");
+                gReelProgress = 0.30f;
+                ShowHelp("~g~BITE! Tap the Punch button repeatedly to reel it in!");
             }
             break;
 
-        case ST_BITE_REELING:
-            gTimer += dt;
-            if (gTimer >= 1.8f) {
-                int idx = rand() % 5;
-                const FishType& fish = kFishTable[idx];
-                int reward = fish.minCash + (rand() % (fish.maxCash - fish.minCash + 1));
+        case ST_REELING_MINIGAME: {
+            UpdateRodAndFish(self, px, py, pz, false);
+            int fishIdx = gTotalCaught % 6;
+            const FishEntry& fish = kFishPool[fishIdx];
 
+            if (CheckPunchTap(self)) {
+                gReelProgress += fish.difficulty;
+            } else {
+                gReelProgress -= 0.09f * dt; // Fish pulls back slowly
+            }
+
+            if (gReelProgress >= 1.0f) {
                 gTotalCaught++;
-                gTotalEarned += reward;
+                gStreak++;
+                int base = fish.minCash + (rand() % (fish.maxCash - fish.minCash + 1));
+                int bonus = (gStreak > 1) ? (base * (gStreak - 1) / 4) : 0;
+                int totalPay = base + bonus;
 
                 uintptr_t wp = aml->GetSym(pGTASA, "_ZN6CWorld7PlayersE");
-                if (wp) {
-                    *(int*)(wp + 0xB8) += reward;
-                    *(int*)(wp + 0xBC) += reward;
-                }
+                if (wp) { *(int*)(wp + 0xB8) += totalPay; *(int*)(wp + 0xBC) += totalPay; }
 
-                DestroyRod();
-                PlayPedAnim(self, 0, 0);
+                char msg[128];
+                snprintf(msg, sizeof(msg), "Caught %s! +$%d (Streak: %dx)", fish.name, totalPay, gStreak);
+                ShowHelp(msg);
 
-                snprintf(gLastCatchBanner, sizeof(gLastCatchBanner),
-                         "Caught %s! +$%d  (Total Caught: %d)", fish.name, reward, gTotalCaught);
-                ShowHelp(gLastCatchBanner);
-
+                gState = ST_COOLDOWN;
+                gTimer = 0.0f;
+            } else if (gReelProgress <= 0.0f) {
+                gStreak = 0;
+                ShowHelp("~r~The fish broke free! Keep tapping Punch faster next time.");
                 gState = ST_COOLDOWN;
                 gTimer = 0.0f;
             }
             break;
+        }
 
         case ST_COOLDOWN:
-            gTimer += dt;
-            if (gTimer >= 3.0f) {
+            UpdateRodAndFish(self, px, py, pz, false);
+            if (!atWater) {
+                RemoveAllProps();
                 gState = ST_IDLE;
                 gTimer = 0.0f;
+                break;
+            }
+            gTimer += dt;
+            if (gTimer >= 2.0f) {
+                gState = ST_WAITING_BITE;
+                gTimer = 0.0f;
+                gBiteTarget = 3.0f + (rand() % 4);
+                ShowHelp("Line cast again! Wait for the next bite...");
             }
             break;
     }
@@ -319,18 +391,13 @@ void PlayerPed_ProcessControl_hook(void* self) {
 
 __attribute__((visibility("default"))) extern "C" void OnModLoad() {
     srand(time(nullptr));
-    if (logger) {
-        logger->SetTag("ZaydCorpFishing");
-        logger->Info("Zayd Fishing System v3.1 loaded!");
-    }
-
     pGTASA = aml->GetLib("libGTASA.so");
     if (!pGTASA) return;
 
     *(void**)&FindPlayerPed            = (void*)aml->GetSym(pGTASA, "_Z13FindPlayerPedi");
     *(void**)&GetWaterLevel            = (void*)aml->GetSym(pGTASA, "_ZN11CWaterLevel22GetWaterLevelNoWavesEfffPfS0_S0_");
     *(void**)&SetHelpMsg               = (void*)aml->GetSym(pGTASA, "_ZN4CHud14SetHelpMessageEPKtbbb");
-    *(void**)&SetHelpMsgChar           = (void*)aml->GetSym(pGTASA, "_ZN4CHud14SetHelpMessageEPKcbbb");
+    *(void**)&AddMessageJumpQ          = (void*)aml->GetSym(pGTASA, "_ZN9CMessages15AddMessageJumpQEPtjtbb");
     *(void**)&Font_PrintString         = (void*)aml->GetSym(pGTASA, "_ZN5CFont11PrintStringEffPt");
     *(void**)&Font_SetScale            = (void*)aml->GetSym(pGTASA, "_ZN5CFont8SetScaleEff");
     *(void**)&Font_SetColor            = (void*)aml->GetSym(pGTASA, "_ZN5CFont8SetColorE5CRGBA");
@@ -342,7 +409,6 @@ __attribute__((visibility("default"))) extern "C" void OnModLoad() {
     *(void**)&WorldRemove              = (void*)aml->GetSym(pGTASA, "_ZN6CWorld6RemoveEP7CEntity");
     *(void**)&EntityDel                = (void*)aml->GetSym(pGTASA, "_ZN7CEntityD2Ev");
     *(void**)&GetBonePos               = (void*)aml->GetSym(pGTASA, "_ZN4CPed15GetBonePositionER7CVectorjb");
-    *(void**)&BlendAnim                = (void*)aml->GetSym(pGTASA, "_ZN12CAnimManager14BlendAnimationEP7RpClump12AssocGroupId11AnimationIdf");
     *(void**)&ReqModel                 = (void*)aml->GetSym(pGTASA, "_ZN10CStreaming12RequestModelEii");
     *(void**)&LoadModels               = (void*)aml->GetSym(pGTASA, "_ZN10CStreaming22LoadAllRequestedModelsEb");
     *(void**)&CamTakeCtrl              = (void*)aml->GetSym(pGTASA, "_ZN7CCamera11TakeControlEP7CEntityssi");
