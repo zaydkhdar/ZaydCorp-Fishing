@@ -1,336 +1,202 @@
 #include <mod/amlmod.h>
 #include <mod/logger.h>
-#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <cstring>
+#include <cmath>
 
-MYMOD(net.zaydcorp.gtasa.fishing, ZaydCorp Fishing, 2.0.0, Zayd Corp)
+MYMOD(net.zaydcorp.gtasa.fishing, ZaydCorp Fishing, 2.1.0, Zayd Corp)
 
 uintptr_t pGTASA = 0;
+void  (*PlayerPed_ProcessControl_orig)(void* self);
+void* (*FindPlayerPed)(int) = nullptr;
+bool  (*GetWaterLevel)(float, float, float, float*, float*, float*) = nullptr;
+void  (*SetHelpMsg)(const uint16_t*, bool, bool, bool) = nullptr;
+void  (*SetHelpMsgChar)(const char*, bool, bool, bool) = nullptr;
+void* (*CreateObj)(int) = nullptr;
+void  (*WorldAdd)(void*) = nullptr;
+void  (*WorldRemove)(void*) = nullptr;
+void  (*EntityDel)(void*) = nullptr;
+void  (*GetBonePos)(void*, float*, int, bool) = nullptr;
+void* (*BlendAnim)(void*, int, int, float) = nullptr;
+void  (*ReqModel)(int, int) = nullptr;
+void  (*LoadModels)(bool) = nullptr;
+void  (*CamTakeCtrl)(void*, void*, short, short, int) = nullptr;
+void  (*CamSetPos)(void*, float*, float*) = nullptr;
+void  (*CamRestore)(void*) = nullptr;
 
-// Core Game Hooks & Functions
-void  (*CGame_Process_orig)();
-void* (*FindPlayerPed)(int playerId) = nullptr;
-bool  (*CWaterLevel_GetWaterLevelNoWaves)(float x, float y, float z, float* pWaterZ, float* arg5, float* arg6) = nullptr;
-void  (*CHud_SetHelpMessage)(const uint16_t* text, bool quickMessage, bool permanent, bool addToBrief) = nullptr;
-void  (*CHud_SetHelpMessageChar)(const char* text, bool quickMessage, bool permanent, bool addToBrief) = nullptr;
+int state = 0, caught = 0;
+float timer = 0.0f, biteTime = 0.0f;
+bool booted = false;
+void* rodObj = nullptr;
 
-// Object, Bone & Animation Functions
-void* (*CObject_Create)(int modelId) = nullptr;
-void  (*CWorld_Add)(void* entity) = nullptr;
-void  (*CWorld_Remove)(void* entity) = nullptr;
-void  (*CEntity_Delete)(void* entity) = nullptr;
-void  (*CPed_GetBonePosition)(void* ped, float* outVec, int boneId, bool updateSkinBones) = nullptr;
-void* (*CAnimManager_BlendAnimation)(void* clump, int animGroup, int animId, float blendDelta) = nullptr;
-void  (*CStreaming_RequestModel)(int modelId, int flags) = nullptr;
-void  (*CStreaming_LoadAllRequestedModels)(bool onlyPriority) = nullptr;
-
-// Cutscene Camera Functions
-void  (*CCamera_TakeControl)(void* camera, void* targetEntity, short mode, short switchStyle, int whoIsTakingControl) = nullptr;
-void  (*CCamera_SetCamPositionForFixedMode)(void* camera, float* camPos, float* camUp) = nullptr;
-void  (*CCamera_RestoreWithJumpCut)(void* camera) = nullptr;
-
-// Fishing State Machine
-enum FishingState {
-    STATE_IDLE = 0,
-    STATE_CUTSCENE_CAST,
-    STATE_WAITING_FOR_BITE,
-    STATE_BITE_ACTIVE
-};
-
-FishingState currentState = STATE_IDLE;
-float stateTimer = 0.0f;
-float targetBiteTime = 0.0f;
-int fishCaughtCount = 0;
-bool bootMsgShown = false;
-
-void* fishingRodObj = nullptr;
-const int MODEL_FISHING_ROD = 338; // Pool cue model repurposed as fishing rod
-const int BONE_RIGHT_HAND = 24;
-
-// Convert ASCII to UTF-16 for GTA SA 2.10 Android HUD
-// Convert ASCII to UTF-16 for GTA SA 2.10 Android HUD
-void ShowMsg(const char* text) {
-    logger->Info("%s", text);
-    if (CHud_SetHelpMessage) {
-        static uint16_t u16Buf[256];
-        size_t len = strlen(text);
-        if (len > 250) len = 250;
-        for (size_t i = 0; i != len; i++) {
-            u16Buf[i] = (uint16_t)(unsigned char)text[i];
-        }
-        u16Buf[len] = 0;
-        CHud_SetHelpMessage(u16Buf, true, false, false);
-    } else if (CHud_SetHelpMessageChar) {
-        CHud_SetHelpMessageChar(text, true, false, false);
+void WriteLog(const char* line) {
+    FILE* f = fopen("/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/ZaydCorpFishing.log", "a");
+    if (f) {
+        fprintf(f, "%s\n", line);
+        fclose(f);
     }
 }
 
-void GetEntityPos(void* entity, float& outX, float& outY, float& outZ) {
-    if (!entity) return;
-    uintptr_t matrixPtr = *(uintptr_t*)((uintptr_t)entity + 0x18);
-    if (matrixPtr != 0) {
-        outX = *(float*)(matrixPtr + 0x30);
-        outY = *(float*)(matrixPtr + 0x34);
-        outZ = *(float*)(matrixPtr + 0x38);
+void Msg(const char* txt) {
+    WriteLog(txt);
+    if (SetHelpMsg) {
+        static uint16_t buf[128];
+        size_t n = strlen(txt);
+        if (n > 120) n = 120;
+        for (size_t i = 0; i != n; i++) buf[i] = (uint8_t)txt[i];
+        buf[n] = 0;
+        SetHelpMsg(buf, true, false, false);
+    } else if (SetHelpMsgChar) {
+        SetHelpMsgChar(txt, true, false, false);
+    }
+}
+
+void GetPos(void* ent, float& x, float& y, float& z) {
+    uintptr_t m = *(uintptr_t*)((uintptr_t)ent + 0x18);
+    if (m != 0) {
+        x = *(float*)(m + 0x30); y = *(float*)(m + 0x34); z = *(float*)(m + 0x38);
     } else {
-        outX = *(float*)((uintptr_t)entity + 0x4);
-        outY = *(float*)((uintptr_t)entity + 0x8);
-        outZ = *(float*)((uintptr_t)entity + 0xC);
+        x = *(float*)((uintptr_t)ent + 0x4); y = *(float*)((uintptr_t)ent + 0x8); z = *(float*)((uintptr_t)ent + 0xC);
     }
 }
 
-void SetEntityPosAndTilt(void* entity, float x, float y, float z, float forwardX, float forwardY) {
-    if (!entity) return;
-    uintptr_t matrixPtr = *(uintptr_t*)((uintptr_t)entity + 0x18);
-    if (matrixPtr > 0x10000) {
-        *(float*)(matrixPtr + 0x30) = x;
-        *(float*)(matrixPtr + 0x34) = y;
-        *(float*)(matrixPtr + 0x38) = z;
-        *(float*)(matrixPtr + 0x20) = forwardX * 0.7f;
-        *(float*)(matrixPtr + 0x24) = forwardY * 0.7f;
-        *(float*)(matrixPtr + 0x28) = 0.7f;
-    } else {
-        *(float*)((uintptr_t)entity + 0x4) = x;
-        *(float*)((uintptr_t)entity + 0x8) = y;
-        *(float*)((uintptr_t)entity + 0xC) = z;
+void UpdateRod(void* ped, float px, float py, float pz) {
+    if (!rodObj) return;
+    float h[3] = { px, py, pz + 0.2f };
+    if (GetBonePos) GetBonePos(ped, h, 24, true);
+    float fx = 0.0f, fy = 1.0f;
+    uintptr_t pm = *(uintptr_t*)((uintptr_t)ped + 0x18);
+    if (pm != 0) { fx = *(float*)(pm + 0x10); fy = *(float*)(pm + 0x14); }
+    uintptr_t rm = *(uintptr_t*)((uintptr_t)rodObj + 0x18);
+    if (rm != 0) {
+        *(float*)(rm + 0x30) = h[0] + fx * 0.45f;
+        *(float*)(rm + 0x34) = h[1] + fy * 0.45f;
+        *(float*)(rm + 0x38) = h[2] + 0.35f;
+        *(float*)(rm + 0x20) = fx * 0.7f;
+        *(float*)(rm + 0x24) = fy * 0.7f;
+        *(float*)(rm + 0x28) = 0.7f;
     }
 }
-
-void SpawnFishingRod(float x, float y, float z) {
-    if (fishingRodObj) return;
-    if (CStreaming_RequestModel && CStreaming_LoadAllRequestedModels) {
-        CStreaming_RequestModel(MODEL_FISHING_ROD, 0);
-        CStreaming_LoadAllRequestedModels(false);
-    }
-    if (CObject_Create && CWorld_Add) {
-        fishingRodObj = CObject_Create(MODEL_FISHING_ROD);
-        if (fishingRodObj) {
-            SetEntityPosAndTilt(fishingRodObj, x, y, z, 0.0f, 1.0f);
-            CWorld_Add(fishingRodObj);
-        }
-    }
+void PlayAnim(void* ped, int grp, int id) {
+    if (!BlendAnim) return;
+    void* clump = *(void**)((uintptr_t)ped + 0x20);
+    if (clump) BlendAnim(clump, grp, id, 4.0f);
 }
 
-void RemoveFishingRod() {
-    if (!fishingRodObj) return;
-    if (CWorld_Remove) CWorld_Remove(fishingRodObj);
-    if (CEntity_Delete) CEntity_Delete(fishingRodObj);
-    fishingRodObj = nullptr;
-}
-void UpdateFishingRodInHand(void* ped, float px, float py, float pz) {
-    if (!fishingRodObj || !ped) return;
-
-    float handPos[3] = { px, py, pz + 0.2f };
-    if (CPed_GetBonePosition) {
-        CPed_GetBonePosition(ped, handPos, BONE_RIGHT_HAND, true);
-    }
-
-    float fwdX = 0.0f, fwdY = 1.0f;
-    uintptr_t matrixPtr = *(uintptr_t*)((uintptr_t)ped + 0x18);
-    if (matrixPtr > 0x10000) {
-        fwdX = *(float*)(matrixPtr + 0x10);
-        fwdY = *(float*)(matrixPtr + 0x14);
-    }
-
-    SetEntityPosAndTilt(
-        fishingRodObj,
-        handPos[0] + fwdX * 0.45f,
-        handPos[1] + fwdY * 0.45f,
-        handPos[2] + 0.35f,
-        fwdX,
-        fwdY
-    );
+void ToggleCutscene(void* ped, bool enable, float px, float py, float pz) {
+    void* cam = (void*)aml->GetSym(pGTASA, "TheCamera");
+    if (!cam) return;
+    if (!enable) { if (CamRestore) CamRestore(cam); return; }
+    float fx = 0.0f, fy = 1.0f;
+    uintptr_t pm = *(uintptr_t*)((uintptr_t)ped + 0x18);
+    if (pm != 0) { fx = *(float*)(pm + 0x10); fy = *(float*)(pm + 0x14); }
+    float pos[3] = { px + fx * 2.2f - fy * 3.0f, py + fy * 2.2f + fx * 3.0f, pz + 0.9f };
+    float up[3] = { 0.0f, 0.0f, 1.0f };
+    if (CamSetPos && CamTakeCtrl) { CamSetPos(cam, pos, up); CamTakeCtrl(cam, ped, 15, 1, 1); }
 }
 
-void PlayFishingAnimation(void* ped, int animGroup, int animId) {
-    if (!ped || !CAnimManager_BlendAnimation) return;
-    void* rwClump = *(void**)((uintptr_t)ped + 0x20);
-    if (rwClump) {
-        CAnimManager_BlendAnimation(rwClump, animGroup, animId, 4.0f);
-    }
-}
-
-void TriggerFishingCutscene(void* ped, float px, float py, float pz) {
-    void* theCamera = (void*)aml->GetSym(pGTASA, "TheCamera");
-    if (!theCamera || !ped) return;
-
-    float fwdX = 0.0f, fwdY = 1.0f;
-    uintptr_t matrixPtr = *(uintptr_t*)((uintptr_t)ped + 0x18);
-    if (matrixPtr > 0x10000) {
-        fwdX = *(float*)(matrixPtr + 0x10);
-        fwdY = *(float*)(matrixPtr + 0x14);
-    }
-
-    float camPos[3] = {
-        px + (fwdX * 2.2f) - (fwdY * 3.0f),
-        py + (fwdY * 2.2f) + (fwdX * 3.0f),
-        pz + 0.9f
-    };
-    float camUp[3] = { 0.0f, 0.0f, 1.0f };
-
-    if (CCamera_SetCamPositionForFixedMode && CCamera_TakeControl) {
-        CCamera_SetCamPositionForFixedMode(theCamera, camPos, camUp);
-        CCamera_TakeControl(theCamera, ped, 15, 1, 1);
-    }
-}
-
-void EndFishingCutscene() {
-    void* theCamera = (void*)aml->GetSym(pGTASA, "TheCamera");
-    if (theCamera && CCamera_RestoreWithJumpCut) {
-        CCamera_RestoreWithJumpCut(theCamera);
-    }
-}
-
-void AddPlayerCash(int amount) {
-    uintptr_t worldPlayers = aml->GetSym(pGTASA, "_ZN6CWorld7PlayersE");
-    if (worldPlayers) {
-        int* pMoney = (int*)(worldPlayers + 0xB8);
-        int* pDisplayMoney = (int*)(worldPlayers + 0xBC);
-        *pMoney += amount;
-        *pDisplayMoney += amount;
-    }
-}
-
-bool IsNearWater(float px, float py, float pz) {
-    if (CWaterLevel_GetWaterLevelNoWaves) {
-        for (float dx = -8.0f; dx <= 8.0f; dx += 4.0f) {
+bool NearWater(float px, float py, float pz) {
+    if (GetWaterLevel) {
+        for (float dx = -8.0f; dx <= 8.0f; dx += 4.0f)
             for (float dy = -8.0f; dy <= 8.0f; dy += 4.0f) {
-                float waterZ = -100.0f;
-                if (CWaterLevel_GetWaterLevelNoWaves(px + dx, py + dy, pz + 2.0f, &waterZ, nullptr, nullptr)) {
-                    if (pz <= waterZ + 2.5f && pz >= waterZ - 1.5f) {
-                        return true;
-                    }
-                }
+                float wz = -100.0f;
+                if (GetWaterLevel(px + dx, py + dy, pz + 2.0f, &wz, nullptr, nullptr))
+                    if (pz <= wz + 2.5f && pz >= wz - 1.5f) return true;
             }
-        }
     }
-    if (pz >= -0.5f && pz <= 1.8f) {
-        return true;
-    }
-    return false;
+    return (pz >= -1.0f && pz <= 2.2f);
 }
 
-void CGame_Process_hook() {
-    CGame_Process_orig();
+void PlayerPed_ProcessControl_hook(void* self) {
+    PlayerPed_ProcessControl_orig(self);
 
-    if (!FindPlayerPed) return;
-    void* playerPed = FindPlayerPed(-1);
-    if (!playerPed) return;
+    void* player = FindPlayerPed ? FindPlayerPed(-1) : nullptr;
+    if (player && self != player) return;
 
-    if (!bootMsgShown) {
-        bootMsgShown = true;
-        ShowMsg("ZaydCorp Fishing v2.0 Loaded! Stand at the water edge.");
+    if (!booted) {
+        booted = true;
+        Msg("ZaydCorp Fishing v2.1 Hooked PlayerPed!");
     }
 
     float px = 0, py = 0, pz = 0;
-    GetEntityPos(playerPed, px, py, pz);
-
-    if (fishingRodObj) {
-        UpdateFishingRodInHand(playerPed, px, py, pz);
-    }
-
-    bool nearWater = IsNearWater(px, py, pz);
+    GetPos(self, px, py, pz);
+    if (rodObj) UpdateRod(self, px, py, pz);
+    bool water = NearWater(px, py, pz);
     float dt = 0.016f;
 
-    switch (currentState) {
-        case STATE_IDLE:
-            if (nearWater) {
-                stateTimer += dt;
-                if (stateTimer >= 1.5f) {
-                    currentState = STATE_CUTSCENE_CAST;
-                    stateTimer = 0.0f;
-
-                    SpawnFishingRod(px, py, pz);
-                    PlayFishingAnimation(playerPed, 0, 56);
-                    TriggerFishingCutscene(playerPed, px, py, pz);
-
-                    ShowMsg("Zayd Corp Fishing: Casting line...");
-                }
-            } else {
-                stateTimer = 0.0f;
-            }
-            break;
-
-        case STATE_CUTSCENE_CAST:
-            stateTimer += dt;
-            if (stateTimer >= 2.5f) {
-                EndFishingCutscene();
-                PlayFishingAnimation(playerPed, 0, 0);
-                currentState = STATE_WAITING_FOR_BITE;
-                stateTimer = 0.0f;
-                targetBiteTime = 3.0f + (rand() % 4);
-                ShowMsg("Line in the water! Waiting for a bite...");
-            }
-            break;
-
-        case STATE_WAITING_FOR_BITE:
-            if (!nearWater) {
-                RemoveFishingRod();
-                EndFishingCutscene();
-                currentState = STATE_IDLE;
-                stateTimer = 0.0f;
-                ShowMsg("Fishing cancelled: Moved away from the shoreline.");
-                break;
-            }
-            stateTimer += dt;
-            if (stateTimer >= targetBiteTime) {
-                currentState = STATE_BITE_ACTIVE;
-                stateTimer = 0.0f;
-                PlayFishingAnimation(playerPed, 0, 56);
-                ShowMsg("~g~FISH ON THE HOOK! Reeling it in...");
-            }
-            break;
-
-        case STATE_BITE_ACTIVE:
-            stateTimer += dt;
-            if (stateTimer >= 1.5f) {
-                fishCaughtCount++;
-                int reward = 150 + (rand() % 350);
-                AddPlayerCash(reward);
-
-                RemoveFishingRod();
-                PlayFishingAnimation(playerPed, 0, 0);
-
-                char msg[128];
-                snprintf(msg, sizeof(msg), "Caught a fish! +$%d (Total caught: %d)", reward, fishCaughtCount);
-                ShowMsg(msg);
-
-                currentState = STATE_IDLE;
-                stateTimer = -3.0f;
-            }
-            break;
+    if (state == 0) {
+        timer = water ? (timer + dt) : 0.0f;
+        if (timer >= 1.5f) {
+            state = 1; timer = 0.0f;
+            if (ReqModel && LoadModels) { ReqModel(338, 0); LoadModels(false); }
+            if (CreateObj && WorldAdd) { rodObj = CreateObj(338); if (rodObj) WorldAdd(rodObj); }
+            PlayAnim(self, 0, 56);
+            ToggleCutscene(self, true, px, py, pz);
+            Msg("Zayd Corp Fishing: Casting line...");
+        }
+    } else if (state == 1) {
+        timer += dt;
+        if (timer >= 2.5f) {
+            ToggleCutscene(self, false, 0, 0, 0);
+            PlayAnim(self, 0, 0);
+            state = 2; timer = 0.0f; biteTime = 3.0f + (rand() % 4);
+            Msg("Waiting for a bite...");
+        }
+    } else if (state == 2) {
+        if (!water) {
+            if (rodObj) { WorldRemove(rodObj); EntityDel(rodObj); rodObj = nullptr; }
+            state = 0; timer = 0.0f; Msg("Fishing cancelled."); return;
+        }
+        timer += dt;
+        if (timer >= biteTime) {
+            state = 3; timer = 0.0f; PlayAnim(self, 0, 56);
+            Msg("~g~FISH ON THE HOOK! Reeling in...");
+        }
+    } else if (state == 3) {
+        timer += dt;
+        if (timer >= 1.5f) {
+            caught++;
+            int cash = 150 + (rand() % 350);
+            uintptr_t wp = aml->GetSym(pGTASA, "_ZN6CWorld7PlayersE");
+            if (wp) { *(int*)(wp + 0xB8) += cash; *(int*)(wp + 0xBC) += cash; }
+            if (rodObj) { WorldRemove(rodObj); EntityDel(rodObj); rodObj = nullptr; }
+            PlayAnim(self, 0, 0);
+            char m[96]; snprintf(m, sizeof(m), "Caught a fish! +$%d (Total: %d)", cash, caught);
+            Msg(m);
+            state = 0; timer = -3.0f;
+        }
     }
 }
 
 extern "C" void OnModLoad() {
     srand(time(nullptr));
-    logger->SetTag("ZaydCorpFishing");
-
+    WriteLog("=== OnModLoad called ===");
     pGTASA = aml->GetLib("libGTASA.so");
-    if (!pGTASA) return;
+    if (!pGTASA) { WriteLog("ERROR: libGTASA.so not found"); return; }
 
-    *(void**)&FindPlayerPed = (void*)aml->GetSym(pGTASA, "_Z13FindPlayerPedi");
-    *(void**)&CWaterLevel_GetWaterLevelNoWaves = (void*)aml->GetSym(pGTASA, "_ZN11CWaterLevel22GetWaterLevelNoWavesEfffPfS0_S0_");
-    *(void**)&CHud_SetHelpMessage = (void*)aml->GetSym(pGTASA, "_ZN4CHud14SetHelpMessageEPKtbbb");
-    *(void**)&CHud_SetHelpMessageChar = (void*)aml->GetSym(pGTASA, "_ZN4CHud14SetHelpMessageEPKcbbb");
+    *(void**)&FindPlayerPed  = (void*)aml->GetSym(pGTASA, "_Z13FindPlayerPedi");
+    *(void**)&GetWaterLevel  = (void*)aml->GetSym(pGTASA, "_ZN11CWaterLevel22GetWaterLevelNoWavesEfffPfS0_S0_");
+    *(void**)&SetHelpMsg     = (void*)aml->GetSym(pGTASA, "_ZN4CHud14SetHelpMessageEPKtbbb");
+    *(void**)&SetHelpMsgChar = (void*)aml->GetSym(pGTASA, "_ZN4CHud14SetHelpMessageEPKcbbb");
+    *(void**)&CreateObj      = (void*)aml->GetSym(pGTASA, "_ZN7CObject6CreateEi");
+    *(void**)&WorldAdd       = (void*)aml->GetSym(pGTASA, "_ZN6CWorld3AddEP7CEntity");
+    *(void**)&WorldRemove    = (void*)aml->GetSym(pGTASA, "_ZN6CWorld6RemoveEP7CEntity");
+    *(void**)&EntityDel      = (void*)aml->GetSym(pGTASA, "_ZN7CEntityD2Ev");
+    *(void**)&GetBonePos     = (void*)aml->GetSym(pGTASA, "_ZN4CPed15GetBonePositionER7CVectorjb");
+    *(void**)&BlendAnim      = (void*)aml->GetSym(pGTASA, "_ZN12CAnimManager14BlendAnimationEP7RpClump12AssocGroupId11AnimationIdf");
+    *(void**)&ReqModel       = (void*)aml->GetSym(pGTASA, "_ZN10CStreaming12RequestModelEii");
+    *(void**)&LoadModels     = (void*)aml->GetSym(pGTASA, "_ZN10CStreaming22LoadAllRequestedModelsEb");
+    *(void**)&CamTakeCtrl    = (void*)aml->GetSym(pGTASA, "_ZN7CCamera11TakeControlEP7CEntityssi");
+    *(void**)&CamSetPos      = (void*)aml->GetSym(pGTASA, "_ZN7CCamera27SetCamPositionForFixedModeERK7CVectorS2_");
+    *(void**)&CamRestore     = (void*)aml->GetSym(pGTASA, "_ZN7CCamera18RestoreWithJumpCutEv");
 
-    *(void**)&CObject_Create = (void*)aml->GetSym(pGTASA, "_ZN7CObject6CreateEi");
-    *(void**)&CWorld_Add = (void*)aml->GetSym(pGTASA, "_ZN6CWorld3AddEP7CEntity");
-    *(void**)&CWorld_Remove = (void*)aml->GetSym(pGTASA, "_ZN6CWorld6RemoveEP7CEntity");
-    *(void**)&CEntity_Delete = (void*)aml->GetSym(pGTASA, "_ZN7CEntityD2Ev");
-    *(void**)&CPed_GetBonePosition = (void*)aml->GetSym(pGTASA, "_ZN4CPed15GetBonePositionER7CVectorjb");
-    *(void**)&CAnimManager_BlendAnimation = (void*)aml->GetSym(pGTASA, "_ZN12CAnimManager14BlendAnimationEP7RpClump12AssocGroupId11AnimationIdf");
-    *(void**)&CStreaming_RequestModel = (void*)aml->GetSym(pGTASA, "_ZN10CStreaming12RequestModelEii");
-    *(void**)&CStreaming_LoadAllRequestedModels = (void*)aml->GetSym(pGTASA, "_ZN10CStreaming22LoadAllRequestedModelsEb");
-
-    *(void**)&CCamera_TakeControl = (void*)aml->GetSym(pGTASA, "_ZN7CCamera11TakeControlEP7CEntityssi");
-    *(void**)&CCamera_SetCamPositionForFixedMode = (void*)aml->GetSym(pGTASA, "_ZN7CCamera27SetCamPositionForFixedModeERK7CVectorS2_");
-    *(void**)&CCamera_RestoreWithJumpCut = (void*)aml->GetSym(pGTASA, "_ZN7CCamera18RestoreWithJumpCutEv");
-
-    uintptr_t gameProcessAddr = aml->GetSym(pGTASA, "_ZN5CGame7ProcessEv");
-    if (gameProcessAddr) {
-        aml->Hook((void*)gameProcessAddr, (void*)CGame_Process_hook, (void**)&CGame_Process_orig);
+    uintptr_t pedProc = aml->GetSym(pGTASA, "_ZN10CPlayerPed14ProcessControlEv");
+    if (pedProc) {
+        aml->Hook((void*)pedProc, (void*)PlayerPed_ProcessControl_hook, (void**)&PlayerPed_ProcessControl_orig);
+        WriteLog("SUCCESS: Hooked CPlayerPed::ProcessControl");
+    } else {
+        WriteLog("ERROR: CPlayerPed::ProcessControl symbol missing");
     }
 }
