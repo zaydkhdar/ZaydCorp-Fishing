@@ -1,12 +1,11 @@
 #include <mod/amlmod.h>
 #include <mod/logger.h>
-#include <mod/config.h>
 #include <cmath>
 #include <cstdlib>
 #include <ctime>
 
 // 1. Register Plugin Info for AML
-MYMODCFG(net.zaydcorp.gtasa.fishing, ZaydCorp Fishing, 1.0.0, Zayd Corp)
+MYMOD(net.zaydcorp.gtasa.fishing, ZaydCorp Fishing, 1.0.0, Zayd Corp)
 
 // 2. Game Library & Function Pointers (GTA SA 2.10 ARM64)
 uintptr_t pGTASA = 0;
