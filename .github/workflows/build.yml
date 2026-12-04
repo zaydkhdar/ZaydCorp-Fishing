@@ -11,9 +11,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
       - name: Fetch latest AML headers
         run: |
-          git clone --depth 1 https://github.com /tmp/aml
+          HOST="github.com"
+          REPO="RusJJ/AndroidModLoader"
+          git clone --depth 1 "https://${HOST}/${REPO}.git" /tmp/aml
           mkdir -p mod
           cp -rn /tmp/aml/mod/* mod/
 
