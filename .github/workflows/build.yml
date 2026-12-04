@@ -12,14 +12,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Android NDK
-        uses: nttld/setup-ndk@v1
-        with:
-          ndk-version: r25c
-
-      - name: Compile .so with ndk-build
+      - name: Fetch latest AML headers
         run: |
-          $ANDROID_NDK_HOME/ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk
+          git clone --depth 1 https://github.com /tmp/aml
+          mkdir -p mod
+          cp -rn /tmp/aml/mod/* mod/
+
+      - name: Compile .so with pre-installed NDK
+        run: |
+          NDK_BIN=$(find /usr/local/lib/android/sdk/ndk -maxdepth 2 -name "ndk-build" | head -n 1)
+          $NDK_BIN NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk
 
       - name: Upload Compiled .so Files
         uses: actions/upload-artifact@v4
