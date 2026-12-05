@@ -23,10 +23,13 @@ jobs:
       - name: Build Mod with ndk-build
         run: |
           cd jni
-          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk
+          # Added APP_ABI to force ARM-only compilation 👇
+          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk APP_ABI="arm64-v8a armeabi-v7a"
 
       - name: Upload .so Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ZaydCorp-Fishing-Mod
-          path: jni/libs/arm64-v8a/libZaydCorpFishing.so
+          path: |
+            jni/libs/arm64-v8a/libZaydCorpFishing.so
+            jni/libs/armeabi-v7a/libZaydCorpFishing.so
