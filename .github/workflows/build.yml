@@ -17,8 +17,8 @@ jobs:
       - name: Get AML Headers
         run: |
           git clone --depth 1 https://github.com/RusJJ/AndroidModLoader.git aml-src
-          cp -r aml-src/aml/include ./jni/include
-          cp -r aml-src/aml/amlmod.h ./jni/
+          cp -r aml-src/mod ./jni/mod
+          cp -r aml-src/include ./jni/include
 
       - name: Build Mod with ndk-build
         run: |
