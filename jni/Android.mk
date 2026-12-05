@@ -1,9 +1,8 @@
 LOCAL_PATH := $(call my-dir)
 
 include $(CLEAR_VARS)
-LOCAL_MODULE     := ZaydCorpFishing
-LOCAL_SRC_FILES  := main.cpp ../mod/logger.cpp
-LOCAL_C_INCLUDES := $(LOCAL_PATH)/..
-LOCAL_CPPFLAGS   := -std=c++17 -O2 -fvisibility=default
-LOCAL_LDLIBS     := -llog -ldl
+LOCAL_MODULE := ZaydCorpFishing
+LOCAL_SRC_FILES := main.cpp
+LOCAL_LDLIBS := -llog -ldl -landroid
+LOCAL_CPPFLAGS := -std=c++17 -fvisibility=default
 include $(BUILD_SHARED_LIBRARY)
