@@ -1,32 +1,32 @@
-name: Build ZaydCorp Fishing Plugin
-
-on:
-  push:
-    branches: [ main, master ]
-  workflow_dispatch:
+name: Build AML Mod
+on: [push, workflow_dispatch]
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Fetch latest AML headers
-        run: |
-          HOST="github.com"
-          REPO="RusJJ/AndroidModLoader"
-          git clone --depth 1 "https://${HOST}/${REPO}.git" /tmp/aml
-          mkdir -p mod
-          cp -rn /tmp/aml/mod/* mod/
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r26b
+          link-to-sdk: true
 
-      - name: Compile .so with pre-installed NDK
+      - name: Get AML Headers
         run: |
-          NDK_BIN=$(find /usr/local/lib/android/sdk/ndk -maxdepth 2 -name "ndk-build" | head -n 1)
-          $NDK_BIN NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk
+          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader.git aml-src
+          cp -r aml-src/aml/include ./jni/include
+          cp -r aml-src/aml/amlmod.h ./jni/
 
-      - name: Upload Compiled .so Files
+      - name: Build Mod with ndk-build
+        run: |
+          cd jni
+          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk
+
+      - name: Upload .so Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ZaydCorpFishing-SO
-          path: libs/
+          name: ZaydCorp-Fishing-Mod
+          path: jni/libs/arm64-v8a/libZaydCorpFishing.so
