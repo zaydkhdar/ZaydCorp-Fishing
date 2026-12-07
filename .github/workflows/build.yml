@@ -22,7 +22,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/RusJJ/AndroidModLoader.git aml-source
           mkdir -p include/mod
-          cp -r aml-source/mod/* include/mod/
+          cp -r aml-source/include/mod/* include/mod/
 
       - name: Build ARM32
         run: |
