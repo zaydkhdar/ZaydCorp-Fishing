@@ -1,35 +1,35 @@
-name: Build AML Mod
-on: [push, workflow_dispatch]
+name: Build Mansion Escape
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout Code
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Android NDK
+      - name: Install Android NDK
         uses: nttld/setup-ndk@v1
         with:
-          ndk-version: r26b
-          link-to-sdk: true
+          ndk-version: r27c
 
-      - name: Get AML Headers
+      - name: Get AML headers
         run: |
-          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader.git aml-src
-          cp -r aml-src/mod ./jni/mod
-          cp -r aml-src/include ./jni/include
+          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader.git aml-source
+          mkdir -p include/mod
+          cp -r aml-source/mod/* include/mod/
 
-      - name: Build Mod with ndk-build
+      - name: Build ARM32
         run: |
-          cd jni
-          # Added APP_ABI to force ARM-only compilation 👇
-          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk APP_ABI="arm64-v8a armeabi-v7a"
+          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk
 
-      - name: Upload .so Artifact
+      - name: Upload plugin
         uses: actions/upload-artifact@v4
         with:
-          name: ZaydCorp-Fishing-Mod
-          path: |
-            jni/libs/arm64-v8a/libZaydCorpFishing.so
-            jni/libs/armeabi-v7a/libZaydCorpFishing.so
+          name: MansionEscape-ARM32
+          path: libs/armeabi-v7a/libMansionEscape.so
